@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>User Journeys Map</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600&display=swap"
+      rel="stylesheet"
+    />
+
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    />
+
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <h2>📍 User Journey Map</h2>
+
+    <div class="buttonDiv">
+      <a class="btn" href="gpslogger.html" id="addJourneyBtn">
+        ➕ Add Your Journey
+      </a>
+    </div>
+
+    <div id="map"></div>
+    <a class="home-link" href="index.html">⬅ Back to Home</a>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+    <script type="module">
+      import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-app.js";
+      import {
+        getDatabase,
+        ref,
+        onValue,
+      } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-database.js";
+
+      const firebaseConfig = "PRIVATE";
+
+      const app = initializeApp(firebaseConfig);
+      const db = getDatabase(app);
+
+      const map = L.map("map").setView([53.3498, -6.2603], 14);
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19,
+      }).addTo(map);
+
+      const journeysLayer = L.layerGroup().addTo(map);
+
+      function getRandomColour() {
+        const r = Math.floor(Math.random() * 100);
+        const g = Math.floor(Math.random() * 100);
+        const b = Math.floor(Math.random() * 100);
+        return `rgb(${r}, ${g}, ${b})`;
+      }
+
+      function haversineDistance(lat1, lon1, lat2, lon2) {
+        const R = 6371e3;
+        const dLat = (lat2 - lat1) * (Math.PI / 180);
+        const dLon = (lon2 - lon1) * (Math.PI / 180);
+        const a =
+          Math.sin(dLat / 2) ** 2 +
+          Math.cos((lat1 * Math.PI) / 180) *
+            Math.cos((lat2 * Math.PI) / 180) *
+            Math.sin(dLon / 2) ** 2;
+        return R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+      }
+
+      function computeTotalDistance(coords) {
+        let d = 0;
+        for (let i = 1; i < coords.length; i++) {
+          d += haversineDistance(
+            coords[i - 1][0],
+            coords[i - 1][1],
+            coords[i][0],
+            coords[i][1]
+          );
+        }
+        return d;
+      }
+
+      function computeBikeMetrics(journeyLatLngs, stations) {
+        if (!stations || stations.length === 0) {
+          return { averageAvailability: 0, difficultyScore: 0 };
+        }
+
+        let totalBikeCounts = 0;
+        let hitCount = 0;
+
+        journeyLatLngs.forEach(([lat, lng]) => {
+          stations.forEach((st) => {
+            const d = haversineDistance(lat, lng, st.latitude, st.longitude);
+            if (d < 80) {
+              totalBikeCounts += st.availableBikes;
+              hitCount++;
+            }
+          });
+        });
+
+        const averageAvailability =
+          hitCount > 0 ? totalBikeCounts / hitCount : 0;
+
+        const journeyDistanceKm = computeTotalDistance(journeyLatLngs) / 1000;
+
+        const difficultyScore = journeyDistanceKm / (averageAvailability + 1);
+
+        return { averageAvailability, difficultyScore };
+      }
+
+      let allBikeStations = [];
+
+      const bikesRef = ref(db, "dublinBikesRealtime");
+      onValue(bikesRef, (snapshot) => {
+        const data = snapshot.val();
+        if (!data) return;
+        allBikeStations = Object.values(data);
+      });
+
+      const journeysRef = ref(db, "journeys");
+
+      onValue(journeysRef, (snapshot) => {
+        const usersData = snapshot.val();
+        journeysLayer.clearLayers();
+        if (!usersData) return;
+
+        const userColors = {};
+
+        Object.entries(usersData).forEach(([userId, userJourneys]) => {
+          if (!userColors[userId]) userColors[userId] = getRandomColour();
+          const color = userColors[userId];
+
+          Object.entries(userJourneys).forEach(([journeyId, journey]) => {
+            const pointsArray = Object.values(journey.points || {}).sort(
+              (a, b) => new Date(a.timestamp) - new Date(b.timestamp)
+            );
+
+            const latlngs = pointsArray.map((pt) => [
+              pt.latitude,
+              pt.longitude,
+            ]);
+            if (latlngs.length < 2) return;
+
+            const distanceMeters = computeTotalDistance(latlngs);
+            const distanceKm = distanceMeters / 1000;
+
+            const startTime = new Date(pointsArray[0].timestamp);
+            const endTime = new Date(
+              pointsArray[pointsArray.length - 1].timestamp
+            );
+
+            const durationMinutes = (endTime - startTime) / 60000;
+            const averageSpeed = distanceKm / (durationMinutes / 60);
+
+            const bikeMetrics = computeBikeMetrics(latlngs, allBikeStations);
+            const averageBikeAvailability =
+              bikeMetrics.averageAvailability.toFixed(2);
+            const bikeDifficulityScore = bikeMetrics.difficultyScore.toFixed(2);
+
+            const poly = L.polyline(latlngs, {
+              color,
+              weight: 4,
+              opacity: 1,
+            }).addTo(journeysLayer);
+
+            poly.on("click", () => {
+              poly
+                .bindPopup(
+                  `<b>Date</b> ${startTime.toLocaleDateString()}<br>
+                  <b>Distance</b> ${distanceKm.toFixed(2)} km<br>
+                  <b>Duration</b> ${durationMinutes.toFixed(1)} minutes<br>
+                  <b>Average Speed</b> ${averageSpeed.toFixed(2)} km/h<br><hr>
+                  <b>Average Bike Availability</b> ${averageBikeAvailability}<br>
+                  <b>Bike Difficulty Score</b> ${bikeDifficulityScore}`
+                )
+                .openPopup();
+            });
+
+            L.circleMarker(latlngs[0], {
+              radius: 4,
+              color: "darkgreen",
+              fillColor: "darkgreen",
+              fillOpacity: 1,
+            }).addTo(journeysLayer);
+
+            L.circleMarker(latlngs[latlngs.length - 1], {
+              radius: 4,
+              color: "darkred",
+              fillColor: "darkred",
+              fillOpacity: 1,
+            }).addTo(journeysLayer);
+          });
+        });
+      });
+    </script>
+  </body>
+</html>

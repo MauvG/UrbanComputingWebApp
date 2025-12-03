@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>GPS Logger</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600&display=swap"
+      rel="stylesheet"
+    />
+
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="container">
+      <h2>📍 GPS Logger</h2>
+
+      <div class="field">
+        <label>Interval (seconds):</label>
+        <input type="number" id="interval" value="1" min="1" />
+      </div>
+
+      <div class="field">
+        <label>Max points:</label>
+        <input type="number" id="maxpoints" value="1000" min="1" />
+      </div>
+
+      <button id="start">Start Logging</button>
+      <button id="stop" disabled>Stop Logging</button>
+
+      <div id="status">Status: idle</div>
+
+      <textarea
+        id="log"
+        readonly
+        placeholder="Captured points will appear here..."
+      ></textarea>
+
+      <a class="home-link" href="journeysMap.html">⬅ Back to Journeys Map</a>
+    </div>
+
+    <script type="module">
+      import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-app.js";
+      import {
+        getDatabase,
+        ref,
+        push,
+        set,
+        update,
+      } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-database.js";
+      import {
+        getAuth,
+        signInAnonymously,
+      } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-auth.js";
+
+      const firebaseConfig = "PRIVATE";
+
+      const app = initializeApp(firebaseConfig);
+      const db = getDatabase(app);
+      const auth = getAuth(app);
+
+      signInAnonymously(auth)
+        .then(() => console.log("Signed in anonymously"))
+        .catch(console.error);
+
+      window.db = db;
+      window.ref = ref;
+      window.push = push;
+      window.set = set;
+      window.update = update;
+      window.auth = auth;
+    </script>
+
+    <script>
+      let collecting = false;
+      let timer = null;
+      let points = [];
+      let wakeLock = null;
+      let journeyKey = null;
+      let journeyPointsRef = null;
+
+      const status = document.getElementById("status");
+      const log = document.getElementById("log");
+      const startBtn = document.getElementById("start");
+      const stopBtn = document.getElementById("stop");
+
+      async function requestWakeLock() {
+        try {
+          if ("wakeLock" in navigator) {
+            wakeLock = await navigator.wakeLock.request("screen");
+            wakeLock.addEventListener("release", () =>
+              console.log("WakeLock released")
+            );
+          }
+        } catch {}
+      }
+
+      function releaseWakeLock() {
+        if (wakeLock) {
+          try {
+            wakeLock.release();
+          } catch {}
+          wakeLock = null;
+        }
+      }
+
+      function updateStatus(s) {
+        status.textContent = "Status: " + s;
+      }
+
+      function addPoint(p) {
+        const iso = new Date().toISOString();
+        const point = {
+          timestamp: iso,
+          latitude: p.coords.latitude,
+          longitude: p.coords.longitude,
+          speed: p.coords.speed || 0,
+        };
+
+        points.push(point);
+
+        log.value = points
+          .map(
+            (pt) => `${pt.timestamp},${pt.latitude},${pt.longitude},${pt.speed}`
+          )
+          .join("\n");
+        log.scrollTop = log.scrollHeight;
+
+        if (journeyPointsRef) {
+          window.push(journeyPointsRef, point);
+        }
+      }
+
+      function handleError(e) {
+        updateStatus("Error: " + (e.message || e.code));
+      }
+
+      function takeSample() {
+        if (!collecting) return;
+        navigator.geolocation.getCurrentPosition(addPoint, handleError, {
+          enableHighAccuracy: true,
+          timeout: 10000,
+        });
+      }
+
+      function startCollection() {
+        if (!navigator.geolocation) {
+          updateStatus("Geolocation unsupported");
+          return;
+        }
+
+        const userId = auth.currentUser?.uid || "anonymous";
+        journeyKey = window.push(window.ref(db, "journeys/" + userId)).key;
+        journeyPointsRef = window.ref(
+          db,
+          `journeys/${userId}/${journeyKey}/points`
+        );
+
+        window.set(window.ref(db, `journeys/${userId}/${journeyKey}`), {
+          startedAt: new Date().toISOString(),
+        });
+
+        points = [];
+        collecting = true;
+        log.value = "";
+        startBtn.disabled = true;
+        stopBtn.disabled = false;
+        requestWakeLock();
+
+        takeSample();
+        timer = setInterval(
+          takeSample,
+          Math.max(1, +document.getElementById("interval").value) * 1000
+        );
+        updateStatus("Collecting points ...");
+      }
+
+      function stopCollection() {
+        collecting = false;
+        clearInterval(timer);
+        releaseWakeLock();
+        startBtn.disabled = false;
+        stopBtn.disabled = true;
+
+        const userId = auth.currentUser?.uid || "anonymous";
+        const journeyRef = window.ref(db, `journeys/${userId}/${journeyKey}`);
+
+        window.update(journeyRef, {
+          endedAt: new Date().toISOString(),
+          totalPoints: points.length,
+          averageSpeed:
+            points.reduce((sum, p) => sum + p.speed, 0) / points.length,
+        });
+
+        updateStatus(`Stopped — ${points.length} points uploaded`);
+      }
+
+      startBtn.addEventListener("click", startCollection);
+      stopBtn.addEventListener("click", stopCollection);
+    </script>
+  </body>
+</html>

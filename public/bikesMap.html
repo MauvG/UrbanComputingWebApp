@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Dublin Bikes Map</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600&display=swap"
+      rel="stylesheet"
+    />
+
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    />
+
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+
+  <body>
+    <h2>🚲 Dublin Bikes</h2>
+
+    <div class="buttonDiv">
+      <button id="findNearest">🔍 Find Nearest Available Bike</button>
+    </div>
+
+    <div id="map"></div>
+
+    <a class="home-link" href="index.html">⬅ Back to Home</a>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+    <script type="module">
+      import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-app.js";
+      import {
+        getDatabase,
+        ref,
+        onValue,
+      } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-database.js";
+
+      const firebaseConfig = "PRIVATE";
+
+      const app = initializeApp(firebaseConfig);
+      const db = getDatabase(app);
+
+      const map = L.map("map").setView([53.3498, -6.2603], 14);
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19,
+      }).addTo(map);
+
+      const bikesLayer = L.layerGroup().addTo(map);
+
+      let bikeStations = {};
+
+      const bikesRef = ref(db, "dublinBikesRealtime");
+      onValue(bikesRef, (snapshot) => {
+        const data = snapshot.val();
+        bikesLayer.clearLayers();
+        bikeStations = data || {};
+
+        if (data) {
+          const bikeIcon = L.icon({
+            iconUrl: "https://cdn-icons-png.flaticon.com/128/7987/7987463.png",
+            iconSize: [22, 22],
+            iconAnchor: [11, 11],
+          });
+
+          Object.values(data).forEach((station) => {
+            const marker = L.marker([station.latitude, station.longitude], {
+              icon: bikeIcon,
+            }).addTo(bikesLayer);
+
+            marker.bindPopup(
+              `<b>${station.name}</b><br>
+               Bikes Available: ${station.availableBikes}<br>
+               Stands Free: ${station.availableBikeStands}<br>
+               Status: ${station.status}`
+            );
+          });
+        }
+      });
+
+      function haversine(lat1, lon1, lat2, lon2) {
+        const R = 6371e3;
+        const dLat = (lat2 - lat1) * (Math.PI / 180);
+        const dLon = (lon2 - lon1) * (Math.PI / 180);
+        const a =
+          Math.sin(dLat / 2) ** 2 +
+          Math.cos((lat1 * Math.PI) / 180) *
+            Math.cos((lat2 * Math.PI) / 180) *
+            Math.sin(dLon / 2) ** 2;
+
+        return R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+      }
+
+      document.getElementById("findNearest").addEventListener("click", () => {
+        if (!navigator.geolocation) {
+          alert("Geolocation is not supported");
+          return;
+        }
+
+        navigator.geolocation.getCurrentPosition((pos) => {
+          const lat = pos.coords.latitude;
+          const lng = pos.coords.longitude;
+
+          let nearest = null;
+          let minDist = Infinity;
+
+          Object.values(bikeStations).forEach((station) => {
+            if (station.availableBikes > 0) {
+              const d = haversine(
+                lat,
+                lng,
+                station.latitude,
+                station.longitude
+              );
+              if (d < minDist) {
+                minDist = d;
+                nearest = station;
+              }
+            }
+          });
+
+          if (!nearest) {
+            alert("No bicycles currently available at any station.");
+            return;
+          }
+
+          const userMarker = L.circleMarker([lat, lng], {
+            radius: 6,
+            color: "darkred",
+            fillColor: "darkred",
+            fillOpacity: 1,
+          }).addTo(map);
+
+          const nearestMarker = L.circleMarker(
+            [nearest.latitude, nearest.longitude],
+            {
+              radius: 0,
+              color: "darkred",
+              fillColor: "darkred",
+              fillOpacity: 0,
+            }
+          ).addTo(map);
+
+          nearestMarker
+            .bindPopup(
+              `<b>${nearest.name}</b><br>
+             Bikes Available: ${nearest.availableBikes}<br>
+             Distance: ${(minDist / 1000).toFixed(2)} km`
+            )
+            .openPopup();
+
+          L.polyline(
+            [
+              [lat, lng],
+              [nearest.latitude, nearest.longitude],
+            ],
+            { color: "darkred", weight: 4, opacity: 1 }
+          ).addTo(map);
+
+          map.fitBounds([
+            [lat, lng],
+            [nearest.latitude, nearest.longitude],
+          ]);
+        });
+      });
+    </script>
+  </body>
+</html>
